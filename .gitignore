@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+data/*.txt
+make_assets.py
+assets/results_v1.png
