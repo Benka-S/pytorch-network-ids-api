@@ -1,5 +1,9 @@
 # Net-IDS-AI (v0.1) — The Rookie Network Guard
 
+<p align="center">
+  <img src="assets/cover_zine.jpg" alt="Net-IDS-AI v0.1 Cover" width="520" />
+</p>
+
 Hey! Meet **Net-IDS-AI**, my first small Deep Learning sidekick.
 
 ## The Story: What Does He Actually Do?
@@ -70,7 +74,7 @@ Send a flow to `POST /predict` and he replies instantly in JSON:
 | **F1-Score** | **79.72%** | Balanced precision/recall score |
 | **ROC-AUC** | **0.9329** | Strong separation between normal & malicious flows |
 
-![Evaluation Results](assets/results.png)
+![Evaluation Results](assets/results_zine.png)
 
 ---
 

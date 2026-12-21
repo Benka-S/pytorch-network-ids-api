@@ -4,4 +4,5 @@ __pycache__/
 .ipynb_checkpoints/
 data/*.txt
 make_assets.py
+make_zine_assets.py
 assets/results_v1.png
