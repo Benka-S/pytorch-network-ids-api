@@ -30,7 +30,7 @@
 ## What This Is (and Isn't)
 
 - **NSL-KDD is a 1998 benchmark, not live traffic.** It comes from simulated DARPA network traffic recorded in 1998. It is useful for comparing models, but a score here does not measure performance on a real network.
-- **The API expects 38 pre-aggregated NSL-KDD fields per connection**, not raw packets. Fields such as `serror_rate`, `count`, and `dst_host_same_srv_rate` are computed over a connection window; see [What Live Traffic Would Need](#what-live-traffic-would-need).
+- **The API expects 41 pre-aggregated NSL-KDD fields per connection** (38 numeric + `protocol_type`, `service`, `flag`), not raw packets. Fields such as `serror_rate`, `count`, and `dst_host_same_srv_rate` are computed over a connection window; see [What Live Traffic Would Need](#what-live-traffic-would-need).
 - **v0.1** was a binary (`Normal` / `Attack`) classifier with a fixed `0.5` decision rule. **v0.2** predicts 5 classes (`normal`, `dos`, `probe`, `r2l`, `u2r`), uses a decision threshold chosen on a validation split, and rejects malformed input instead of filling in defaults.
 
 ---
@@ -77,7 +77,7 @@ flowchart LR
 ### 2. Serving Predictions Over HTTP (`app.py`)
 `app.py` loads the exported files once at startup and exposes `GET /health` and `POST /predict` on port **`8000`** (localhost only).
 
-- Requires **all 38 NSL-KDD fields**; missing fields, unknown fields, non-numeric or negative numeric values, and unseen categorical values return **`HTTP 400`** with an `error` message. No silent median/mode defaults.
+- Requires **all 41 NSL-KDD fields** (38 numeric + 3 categorical); missing fields, unknown fields, non-numeric, negative, or too-large numeric values, and unseen categorical values return **`HTTP 400`** with an `error` message. No silent median/mode defaults.
 - The `MEDIUM` risk band from v0.1 is **removed** — v0.2 returns a threshold-based binary decision plus the predicted attack category and attack probability, so there is no ambiguous "Normal + MEDIUM" state.
 
 <p align="center">
@@ -114,7 +114,17 @@ Binary decision (`attack_probability >= threshold`, threshold `0.5152` tuned on 
 
 Confusion matrix: `TN = 8,923`, `FP = 788`, `FN = 3,551`, `TP = 9,282`.
 
-> **Reading the numbers honestly:** the 1% false alarm target applies to the **validation split** only, chosen from `KDDTrain+`. On the harder `KDDTest+` split the false alarm rate is `8.11%` (`788` of `9,711` normal flows flagged), which would be high for a live IDS. For comparison, v0.1 (fixed `0.5` threshold, binary head) got 79.70% accuracy, 92.40% precision, 70.10% recall, and 0.9329 ROC-AUC.
+> **Reading the numbers honestly:** the 1% false alarm target applies to the **validation split** only, chosen from `KDDTrain+`. On the harder `KDDTest+` split the false alarm rate is `8.11%` (`788` of `9,711` normal flows flagged), which would be high for a live IDS.
+
+### v0.1 vs v0.2 as an attack/normal detector
+
+| | v0.1 | v0.2 |
+| :--- | :---: | :---: |
+| Recall | 70.10% | 72.33% |
+| False alarms (of 9,711 normal flows) | 740 (7.62%) | 788 (8.11%) |
+| ROC-AUC | 0.9329 | 0.9099 |
+
+**As a binary detector, v0.2 is not clearly better than v0.1:** recall improved slightly, false alarms increased by 48, and **ROC-AUC dropped** from 0.9329 to 0.9099. The real gain is that v0.2 names the attack type (`normal`, `dos`, `probe`, `r2l`, `u2r`) and beats the Random Forest baseline on macro F1 (0.67 vs 0.51). `r2l` recall (24%) remains a known limit for a later version.
 
 ### Multiclass report (argmax over 5 classes)
 
@@ -196,7 +206,7 @@ weighted avg       0.82      0.75      0.71     22544
 
 ## What Live Traffic Would Need
 
-The API takes a **38-column NSL-KDD connection record**, including window/aggregate features (`count`, `srv_count`, `serror_rate`, `dst_host_serror_rate`, ...). Raw packets or a single NetFlow record do not contain those columns. Before this API could score real traffic, you need a **feature-extraction pipeline** that:
+The API takes a **41-field NSL-KDD connection record** (38 numeric + 3 categorical), including window/aggregate features (`count`, `srv_count`, `serror_rate`, `dst_host_serror_rate`, ...). Raw packets or a single NetFlow record do not contain those columns. Before this API could score real traffic, you need a **feature-extraction pipeline** that:
 
 1. Aggregates connections into windows and computes the time/count/rate features NSL-KDD expects;
 2. Maps services and flags into the encoder's known categories (or explicitly handles unknown ones);
@@ -244,7 +254,6 @@ pytorch-network-ids-api/
 │                         # evaluation (incl. Random Forest & per-attack recall) & export
 ├── app.py                # Flask REST API (:8000) — GET /health, POST /predict
 ├── test_api.py           # End-to-end API assertions on KDDTest+ flows & 400 checks
-├── notebook_ids_v1.ipynb # Step-by-step v0.1 Jupyter walkthrough
 ├── requirements.txt      # Pinned dependency versions
 ├── models/               # Exported ids_model.pt, preprocessor.pkl, metrics.json
 └── assets/               # Cover, English results chart & code cards

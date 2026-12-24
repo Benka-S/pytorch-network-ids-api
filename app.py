@@ -22,6 +22,9 @@ model.eval()
 with open("models/metrics.json") as f:
     metrics = json.load(f)
 
+# well above the largest byte counts in NSL-KDD (~1.4e9), below float overflow
+MAX_VALUE = 1e12
+
 
 def build_tensor(data):
     needed = prep["num_cols"] + prep["cat_cols"]
@@ -32,8 +35,8 @@ def build_tensor(data):
     for c in prep["num_cols"]:
         v = data[c]
         if (isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating))
-                or not 0 <= v < float("inf")):
-            raise ValueError(f"{c} must be a non-negative number")
+                or not 0 <= v <= MAX_VALUE):
+            raise ValueError(f"{c} must be a number in [0, {MAX_VALUE:g}]")
     for c, known in zip(prep["cat_cols"], prep["encoder"].categories_):
         if data[c] not in list(known):
             raise ValueError(f"unknown {c}")

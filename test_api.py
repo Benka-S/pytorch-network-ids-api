@@ -45,10 +45,14 @@ bad_requests = [
     ("non-numeric src_bytes", {**base, "src_bytes": "abc"}),
     ("unknown field", {**base, "made_up_field": 1}),
     ("negative duration", {**base, "duration": -1}),
+    ("huge src_bytes", {**base, "src_bytes": 10 ** 400}),
+    ("infinite duration", '{"duration": Infinity}'),
     ("unknown protocol_type", {**base, "protocol_type": "bogus"}),
 ]
 for desc, payload in bad_requests:
-    res = requests.post(f"{URL}/predict", json=payload, timeout=5)
+    kwargs = ({"data": payload, "headers": {"Content-Type": "application/json"}}
+              if isinstance(payload, str) else {"json": payload})
+    res = requests.post(f"{URL}/predict", timeout=5, **kwargs)
     assert res.status_code == 400, f"{desc}: expected 400, got {res.status_code} {res.text}"
     assert "error" in res.json(), res.text
     print(f"  {desc:24s} -> 400 {res.json()['error'][:90]}")
