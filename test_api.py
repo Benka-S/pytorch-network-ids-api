@@ -46,7 +46,7 @@ bad_requests = [
     ("unknown field", {**base, "made_up_field": 1}),
     ("negative duration", {**base, "duration": -1}),
     ("huge src_bytes", {**base, "src_bytes": 10 ** 400}),
-    ("infinite duration", '{"duration": Infinity}'),
+    ("infinite duration", json.dumps({**base, "duration": float("inf")})),
     ("unknown protocol_type", {**base, "protocol_type": "bogus"}),
 ]
 for desc, payload in bad_requests:
