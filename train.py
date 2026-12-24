@@ -10,14 +10,18 @@ import pandas as pd
 import seaborn as sns
 import torch
 import torch.nn as nn
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
     accuracy_score,
+    classification_report,
     confusion_matrix,
     f1_score,
     precision_score,
     recall_score,
     roc_auc_score,
+    roc_curve,
 )
+from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -40,13 +44,31 @@ COLUMNS = [
 CAT_COLS = ["protocol_type", "service", "flag"]
 NUM_COLS = [c for c in COLUMNS if c not in CAT_COLS + ["label", "difficulty"]]
 
+CLASSES = ["normal", "dos", "probe", "r2l", "u2r"]
+GROUPS = {
+    "dos": "back land neptune pod smurf teardrop apache2 mailbomb processtable udpstorm worm",
+    "probe": "satan ipsweep nmap portsweep mscan saint",
+    "r2l": "guess_passwd ftp_write imap phf multihop warezmaster warezclient spy sendmail named snmpgetattack snmpguess xlock xsnoop httptunnel",
+    "u2r": "buffer_overflow loadmodule rootkit perl ps sqlattack xterm",
+}
+TO_CLASS = {"normal": 0}
+for g, names in GROUPS.items():
+    for n in names.split():
+        TO_CLASS[n] = CLASSES.index(g)
+
 
 def load_and_prep():
-    train_df = pd.read_csv("data/KDDTrain+.txt", names=COLUMNS)
+    full_train_df = pd.read_csv("data/KDDTrain+.txt", names=COLUMNS)
     test_df = pd.read_csv("data/KDDTest+.txt", names=COLUMNS)
 
+    train_df, val_df = train_test_split(
+        full_train_df, test_size=0.15, random_state=42,
+        stratify=full_train_df["label"].map(TO_CLASS),
+    )
+    train_df, val_df = train_df.copy(), val_df.copy()
+
     # byte counts can be huge, log1p keeps values reasonable
-    for df in (train_df, test_df):
+    for df in (train_df, val_df, test_df):
         df["src_bytes"] = np.log1p(np.maximum(df["src_bytes"].astype(float), 0))
         df["dst_bytes"] = np.log1p(np.maximum(df["dst_bytes"].astype(float), 0))
 
@@ -55,30 +77,29 @@ def load_and_prep():
 
     # fit only on train set to avoid data leakage
     x_train_num = scaler.fit_transform(train_df[NUM_COLS])
+    x_val_num = scaler.transform(val_df[NUM_COLS])
     x_test_num = scaler.transform(test_df[NUM_COLS])
 
     x_train_cat = encoder.fit_transform(train_df[CAT_COLS])
+    x_val_cat = encoder.transform(val_df[CAT_COLS])
     x_test_cat = encoder.transform(test_df[CAT_COLS])
 
     X_train = np.hstack([x_train_num, x_train_cat]).astype(np.float32)
+    X_val = np.hstack([x_val_num, x_val_cat]).astype(np.float32)
     X_test = np.hstack([x_test_num, x_test_cat]).astype(np.float32)
 
-    # 0 = normal, 1 = attack
-    y_train = (train_df["label"] != "normal").astype(np.int64).to_numpy().copy()
-    y_test = (test_df["label"] != "normal").astype(np.int64).to_numpy().copy()
-
-    defaults = {c: float(train_df[c].median()) for c in NUM_COLS}
-    for c in CAT_COLS:
-        defaults[c] = str(train_df[c].mode()[0])
+    y_train = train_df["label"].map(TO_CLASS).to_numpy(np.int64).copy()
+    y_val = val_df["label"].map(TO_CLASS).to_numpy(np.int64).copy()
+    y_test = test_df["label"].map(TO_CLASS).to_numpy(np.int64).copy()
 
     prep = {
         "scaler": scaler,
         "encoder": encoder,
         "num_cols": NUM_COLS,
         "cat_cols": CAT_COLS,
-        "defaults": defaults,
+        "classes": CLASSES,
     }
-    return X_train, y_train, X_test, y_test, prep
+    return X_train, y_train, X_val, y_val, X_test, y_test, test_df["label"].to_numpy(), prep
 
 
 def plot_results(losses, y_test, y_pred, acc, auc):
@@ -119,7 +140,7 @@ def plot_results(losses, y_test, y_pred, acc, auc):
     ax2.set_xlabel("Predicted")
     ax2.set_ylabel("Actual")
 
-    fig.suptitle("Network Intrusion Detector v0.1 — NSL-KDD Test Set (22,544 flows)", fontweight="bold", y=1.02)
+    fig.suptitle("Network Intrusion Detector v0.2 — NSL-KDD Test Set (22,544 flows)", fontweight="bold", y=1.02)
     fig.tight_layout()
     fig.savefig("assets/results.png", bbox_inches="tight")
     plt.close(fig)
@@ -129,13 +150,15 @@ def main():
     torch.manual_seed(42)
     np.random.seed(42)
 
-    X_train, y_train, X_test, y_test, prep = load_and_prep()
-    print(f"Loaded NSL-KDD -> train: {len(X_train):,}, test: {len(X_test):,}, features: {X_train.shape[1]}")
+    X_train, y_train, X_val, y_val, X_test, y_test, test_labels, prep = load_and_prep()
+    print(f"Loaded NSL-KDD -> train: {len(X_train):,}, val: {len(X_val):,}, test: {len(X_test):,}, features: {X_train.shape[1]}")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = IDSModel(X_train.shape[1]).to(device)
+    model = IDSModel(X_train.shape[1], len(CLASSES)).to(device)
 
-    loss_fn = nn.CrossEntropyLoss()
+    counts = np.bincount(y_train, minlength=len(CLASSES))
+    w = torch.tensor(np.sqrt(counts.sum() / counts), dtype=torch.float32)
+    loss_fn = nn.CrossEntropyLoss(weight=w.to(device))
     optimizer = torch.optim.Adam(model.parameters(), lr=0.001, weight_decay=1e-4)
     loader = DataLoader(
         TensorDataset(torch.from_numpy(X_train), torch.from_numpy(y_train)),
@@ -161,27 +184,60 @@ def main():
         if epoch in (1, 5, 10, epochs):
             print(f"epoch {epoch:02d}/{epochs} - loss: {avg_loss:.5f}")
 
-    # test on unseen flows
     model.eval()
-    with torch.no_grad():
-        logits = model(torch.from_numpy(X_test).to(device))
-        probs = torch.softmax(logits, dim=1).cpu().numpy()
-        y_pred = probs.argmax(axis=1)
+    def predict_probs(X):
+        with torch.no_grad():
+            return torch.softmax(model(torch.from_numpy(X).to(device)), 1).cpu().numpy()
+
+    val_p, test_p = predict_probs(X_val), predict_probs(X_test)
+
+    # threshold: at most 1% false alarms on validation
+    fpr, tpr, thr = roc_curve(y_val != 0, 1 - val_p[:, 0])
+    eligible = thr[fpr <= 0.01]
+    threshold = float(min(eligible[-1], 1.0)) if len(eligible) else 1.0
+    prep["threshold"] = threshold
+    print(f"\nValidation threshold for <=1% FPR: {threshold:.4f}")
+
+    y_true = (y_test != 0).astype(int)
+    score = 1 - test_p[:, 0]
+    y_pred = (score >= threshold).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
+
+    print("\nMulticlass classification report (argmax, KDDTest+):")
+    print(classification_report(y_test, test_p.argmax(1), labels=range(len(CLASSES)),
+                                target_names=CLASSES, zero_division=0))
+
+    seen = set(pd.read_csv("data/KDDTrain+.txt", names=COLUMNS)["label"])
+    print("\nPer-attack recall (binary decision):")
+    for name in sorted(set(test_labels) - {"normal"}):
+        m = test_labels == name
+        tag = "seen" if name in seen else "UNSEEN"
+        print(f"{name:16s} {tag:6s} n={m.sum():5d} recall={y_pred[m].mean():.2f}")
+
+    rf = RandomForestClassifier(n_estimators=200, random_state=42, n_jobs=-1)
+    rf.fit(X_train, y_train)
+    print("\nRandom Forest (multiclass, KDDTest+):")
+    print(classification_report(y_test, rf.predict(X_test), labels=range(len(CLASSES)),
+                                target_names=CLASSES, zero_division=0))
 
     metrics = {
         "train_samples": int(len(X_train)),
+        "val_samples": int(len(X_val)),
         "test_samples": int(len(X_test)),
         "features": int(X_train.shape[1]),
         "epochs": epochs,
-        "accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
-        "precision": round(float(precision_score(y_test, y_pred)), 4),
-        "recall": round(float(recall_score(y_test, y_pred)), 4),
-        "f1_score": round(float(f1_score(y_test, y_pred)), 4),
-        "roc_auc": round(float(roc_auc_score(y_test, probs[:, 1])), 4),
+        "threshold": round(threshold, 4),
+        "accuracy": round(float(accuracy_score(y_true, y_pred)), 4),
+        "precision": round(float(precision_score(y_true, y_pred)), 4),
+        "recall": round(float(recall_score(y_true, y_pred)), 4),
+        "f1_score": round(float(f1_score(y_true, y_pred)), 4),
+        "roc_auc": round(float(roc_auc_score(y_true, score)), 4),
+        "false_positive_rate": round(float(fp / (fp + tn)), 4),
+        "confusion_matrix": {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)},
     }
 
     print("\nTest results:")
-    for k in ("accuracy", "precision", "recall", "f1_score", "roc_auc"):
+    for k in ("threshold", "accuracy", "precision", "recall", "f1_score", "roc_auc"):
         print(f"  {k:10s}: {metrics[k]}")
 
     os.makedirs("models", exist_ok=True)
@@ -191,7 +247,7 @@ def main():
     with open("models/metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
 
-    plot_results(losses, y_test, y_pred, metrics["accuracy"], metrics["roc_auc"])
+    plot_results(losses, y_true, y_pred, metrics["accuracy"], metrics["roc_auc"])
     print("\nSaved models/ids_model.pt, models/preprocessor.pkl and assets/results.png")
 
 

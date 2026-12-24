@@ -15,7 +15,7 @@ with open("models/preprocessor.pkl", "rb") as f:
     prep = pickle.load(f)
 
 ckpt = torch.load("models/ids_model.pt", map_location="cpu", weights_only=True)
-model = IDSModel(ckpt["input_dim"])
+model = IDSModel(ckpt["input_dim"], len(prep["classes"]))
 model.load_state_dict(ckpt["state_dict"])
 model.eval()
 
@@ -24,12 +24,21 @@ with open("models/metrics.json") as f:
 
 
 def build_tensor(data):
-    row = dict(prep["defaults"])
-    for key, val in data.items():
-        if key in row:
-            row[key] = val
+    needed = prep["num_cols"] + prep["cat_cols"]
+    missing = [c for c in needed if c not in data]
+    extra = [c for c in data if c not in needed]
+    if missing or extra:
+        raise ValueError(f"missing={missing} unknown={extra}")
+    for c in prep["num_cols"]:
+        v = data[c]
+        if (isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating))
+                or not 0 <= v < float("inf")):
+            raise ValueError(f"{c} must be a non-negative number")
+    for c, known in zip(prep["cat_cols"], prep["encoder"].categories_):
+        if data[c] not in list(known):
+            raise ValueError(f"unknown {c}")
 
-    df = pd.DataFrame([row])
+    df = pd.DataFrame([data])
     df["src_bytes"] = np.log1p(np.maximum(df["src_bytes"].astype(float), 0))
     df["dst_bytes"] = np.log1p(np.maximum(df["dst_bytes"].astype(float), 0))
 
@@ -43,7 +52,7 @@ def build_tensor(data):
 def health():
     return jsonify({
         "status": "ok",
-        "model": "IDSModel (PyTorch 3-layer MLP)",
+        "model": "IDSModel (PyTorch 3-layer MLP, 5 classes)",
         "test_accuracy": metrics["accuracy"],
         "roc_auc": metrics["roc_auc"],
     })
@@ -55,21 +64,21 @@ def predict():
     if not isinstance(data, dict):
         return jsonify({"error": "send a json object with network flow fields"}), 400
 
-    x = build_tensor(data)
-    with torch.no_grad():
-        probs = torch.softmax(model(x), dim=1)[0]
-        attack_prob = float(probs[1].item())
+    try:
+        x = build_tensor(data)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
-    is_attack = attack_prob >= 0.5
-    confidence = attack_prob if is_attack else 1.0 - attack_prob
-    risk = "HIGH" if attack_prob >= 0.8 else ("MEDIUM" if attack_prob >= 0.45 else "LOW")
+    with torch.no_grad():
+        p = torch.softmax(model(x), dim=1)[0]
+    score = float((1 - p[0]).item())
+    is_attack = score >= prep["threshold"]
+    kind = prep["classes"][1 + int(p[1:].argmax().item())] if is_attack else "normal"
 
     return jsonify({
-        "prediction": "Attack" if is_attack else "Normal",
         "is_attack": is_attack,
-        "confidence": round(confidence, 4),
-        "attack_probability": round(attack_prob, 4),
-        "risk_level": risk,
+        "attack_type": kind,
+        "attack_probability": round(score, 4),
     })
 
 
