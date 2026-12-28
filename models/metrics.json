@@ -24,37 +24,37 @@
     "fn": 3918,
     "tp": 8915
   },
-  "macro_f1": 0.6247,
-  "weighted_f1": 0.7458,
+  "macro_f1": 0.633,
+  "weighted_f1": 0.7522,
   "multiclass_report": {
     "normal": {
-      "precision": 0.6911,
-      "recall": 0.9576,
-      "f1_score": 0.8028,
+      "precision": 0.7023,
+      "recall": 0.9516,
+      "f1_score": 0.8081,
       "support": 9711
     },
     "dos": {
-      "precision": 0.9619,
-      "recall": 0.837,
-      "f1_score": 0.8951,
+      "precision": 0.9591,
+      "recall": 0.8401,
+      "f1_score": 0.8957,
       "support": 7460
     },
     "probe": {
-      "precision": 0.7777,
-      "recall": 0.7311,
-      "f1_score": 0.7537,
+      "precision": 0.7552,
+      "recall": 0.7708,
+      "f1_score": 0.7629,
       "support": 2421
     },
     "r2l": {
-      "precision": 0.9298,
-      "recall": 0.0919,
-      "f1_score": 0.1672,
+      "precision": 0.905,
+      "recall": 0.1057,
+      "f1_score": 0.1893,
       "support": 2885
     },
     "u2r": {
-      "precision": 0.7222,
-      "recall": 0.3881,
-      "f1_score": 0.5049,
+      "precision": 0.6512,
+      "recall": 0.4179,
+      "f1_score": 0.5091,
       "support": 67
     }
   },
@@ -384,5 +384,7 @@
       "count": 13,
       "recall": 0.5385
     }
-  }
+  },
+  "multiclass_decision_rule": "binary_threshold_then_attack_argmax",
+  "multiclass_accuracy": 0.7854
 }

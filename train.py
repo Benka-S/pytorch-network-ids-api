@@ -47,6 +47,7 @@ from features import (
     NUM_COLS,
     TO_CLASS,
     apply_log_transform,
+    decide_predictions,
 )
 from model import DualHeadIDSModel
 
@@ -456,25 +457,24 @@ def main() -> None:
     prep["temperature"] = temperature
     prep["ood_model"] = ood_model
 
-    # Final evaluation on KDDTest+
+    # Final evaluation on KDDTest+ using the exact same decision rule as app.py
     _, test_bin_probs, test_mc_probs = predict_model(model, X_test, temperature=temperature)
     binary_metrics = compute_binary_metrics(y_test_bin, test_bin_probs, threshold)
 
-    # Multiclass prediction consistent with binary threshold
-    y_mc_argmax = test_mc_probs.argmax(axis=1)
+    y_test_bin_pred, y_mc_pred = decide_predictions(test_bin_probs, test_mc_probs, threshold)
     mc_report_dict = classification_report(
         y_test,
-        y_mc_argmax,
+        y_mc_pred,
         labels=range(len(CLASSES)),
         target_names=CLASSES,
         zero_division=0,
         output_dict=True,
     )
-    print("\nMulticlass classification report (DualHeadIDSModel argmax, KDDTest+):")
+    print("\nMulticlass classification report (API decision rule, KDDTest+):")
     print(
         classification_report(
             y_test,
-            y_mc_argmax,
+            y_mc_pred,
             labels=range(len(CLASSES)),
             target_names=CLASSES,
             zero_division=0,
@@ -482,7 +482,6 @@ def main() -> None:
     )
 
     # Per-attack recall (binary decision, seen vs UNSEEN)
-    y_test_bin_pred = (test_bin_probs >= threshold).astype(int)
     per_attack: dict[str, dict[str, Any]] = {}
     print("Per-attack recall (binary decision):")
     for name in sorted(set(test_labels) - {"normal"}):

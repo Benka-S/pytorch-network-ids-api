@@ -47,33 +47,33 @@ Binary detection at the validation-tuned threshold (`0.0471`, chosen to keep val
 | PR-AUC | — | **0.9358** |
 | False alarm rate | 8.11% (788/9,711) | **4.84% (470/9,711)** |
 
-False alarms dropped by 318 normal flows (from `8.11%` down to `4.84%`), and precision rose to `94.99%`. Recall fell slightly (`72.33%` to `69.47%`) because the validation threshold is stricter.
+False alarms dropped from `8.11%` (788/9,711) down to `4.84%` (470/9,711), and precision rose to `94.99%`. The main weakness is **recall at `69.47%`**: roughly 3 in 10 attacks on `KDDTest+` are missed. That trade-off comes from tuning the cutoff on validation (`<=1%` FPR), which behaves much more strictly on the shifted `KDDTest+` distribution than it does on the `KDDTrain+` validation split.
 
 ### Multiclass comparison (KDDTest+, 22,544 flows)
 
 | Model | Accuracy | Macro F1 | Weighted F1 | `r2l` Recall |
 | :--- | :---: | :---: | :---: | :---: |
-| DualHeadIDSModel (v0.3.0) | 78% | **0.62** | 0.75 | 9% |
+| DualHeadIDSModel (v0.3.0, API rule) | 79% | **0.63** | 0.75 | 11% |
 | HistGradientBoosting | **80%** | 0.58 | **0.78** | **25%** |
 | Random Forest (200 trees) | 75% | 0.51 | 0.71 | 4% |
 
-Per-class report for `DualHeadIDSModel` (argmax over 5 classes):
+Per-class report for `DualHeadIDSModel` using the exact decision rule served by `app.py` (`decide_predictions` in `features.py`: binary head cutoff first, then highest-scoring attack class):
 
 ```text
               precision    recall  f1-score   support
 
-      normal       0.69      0.96      0.80      9711
+      normal       0.70      0.95      0.81      9711
          dos       0.96      0.84      0.90      7460
-       probe       0.78      0.73      0.75      2421
-         r2l       0.93      0.09      0.17      2885
-         u2r       0.72      0.39      0.50        67
+       probe       0.76      0.77      0.76      2421
+         r2l       0.91      0.11      0.19      2885
+         u2r       0.65      0.42      0.51        67
 
-    accuracy                           0.78     22544
-   macro avg       0.82      0.60      0.62     22544
-weighted avg       0.82      0.78      0.75     22544
+    accuracy                           0.79     22544
+   macro avg       0.79      0.62      0.63     22544
+weighted avg       0.82      0.79      0.75     22544
 ```
 
-`r2l` remains weak (only `995` training flows in `KDDTrain+`, and several test attack names like `snmpgetattack` and `snmpguess` never appear in training). `HistGradientBoosting` beats the MLP on `r2l` recall (`25%` vs `9%`), which makes a tree+MLP ensemble a reasonable next experiment.
+`r2l` remains weak (only `995` training flows in `KDDTrain+`, and several test attack names like `snmpgetattack` and `snmpguess` never appear in training). `HistGradientBoosting` beats the MLP on `r2l` recall (`25%` vs `11%`), which makes a tree+MLP ensemble (tuned strictly on validation) the natural next experiment.
 
 ## API endpoints
 
@@ -167,7 +167,7 @@ docker run --rm -p 8000:8000 net-ids-api:0.3.0
 
 ```text
 pytorch-network-ids-api/
-├── features.py           # Shared schema, validation, log1p transform, z-score anomalies
+├── features.py           # Schema, validation, log1p, shared decide_predictions(), z-score anomalies
 ├── model.py              # DualHeadIDSModel (residual trunk + binary & 5-class heads)
 ├── train.py              # Reproducible training, calibration, IsolationForest OOD, baselines
 ├── app.py                # Flask factory API (/health*, /metrics, /predict, /predict/batch)

@@ -21,6 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from features import (
     MODEL_VERSION,
+    decide_predictions,
     prepare_prep_cache,
     top_anomalies,
     transform_flows,
@@ -140,14 +141,14 @@ def _score_flows(
         ood_scores = np.zeros(len(flows), dtype=np.float64)
         ood_flags = np.zeros(len(flows), dtype=bool)
 
+    is_attack_arr, pred_class_arr = decide_predictions(bin_probs, mc_probs, threshold)
+
     results: list[dict[str, Any]] = []
     for i, flow in enumerate(flows):
         score = float(bin_probs[i])
-        is_attack = score >= threshold
+        is_attack = bool(is_attack_arr[i])
         probs_row = mc_probs[i]
-        attack_type = (
-            classes[1 + int(np.argmax(probs_row[1:]))] if is_attack else "normal"
-        )
+        attack_type = classes[int(pred_class_arr[i])]
         results.append({
             "is_attack": is_attack,
             "attack_type": attack_type,

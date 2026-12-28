@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
 class ResidualBlock(nn.Module):
@@ -31,7 +30,7 @@ class DualHeadIDSModel(nn.Module):
     """Shared residual trunk with dedicated binary and 5-class heads.
 
     Separating the binary attack logit from the weighted multiclass head keeps
-    rare-class weighting (r2l/u2r) from degrading binary ROC-AUC and calibration.
+    rare-class weighting (r2l/u2r) from degrading binary calibration.
     """
 
     def __init__(
@@ -65,27 +64,3 @@ class DualHeadIDSModel(nn.Module):
         h = self.res2(h)
         h = self.bottleneck(h)
         return self.binary_head(h).squeeze(-1), self.multiclass_head(h)
-
-
-class FocalLoss(nn.Module):
-    """Multiclass focal loss with optional per-class alpha weights."""
-
-    def __init__(
-        self,
-        weight: torch.Tensor | None = None,
-        gamma: float = 1.5,
-    ) -> None:
-        super().__init__()
-        self.register_buffer("weight", weight)
-        self.gamma = gamma
-
-    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        log_probs = F.log_softmax(logits, dim=1)
-        probs = log_probs.exp()
-        ce_loss = F.nll_loss(log_probs, targets, weight=self.weight, reduction="none")
-        pt = probs.gather(1, targets.unsqueeze(1)).squeeze(1).clamp(min=1e-6, max=1.0)
-        return (((1.0 - pt) ** self.gamma) * ce_loss).mean()
-
-
-# Backwards-compatible alias for imports
-IDSModel = DualHeadIDSModel

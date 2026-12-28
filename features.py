@@ -156,6 +156,22 @@ def transform_flows(
     return x, x_num_log
 
 
+def decide_predictions(
+    bin_probs: np.ndarray,
+    mc_probs: np.ndarray,
+    threshold: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Single source of truth for API and evaluation decisions.
+
+    First applies the binary attack threshold. For flows flagged as attacks,
+    picks the highest-scoring attack class (indices 1..K-1); otherwise 0 (normal).
+    """
+    is_attack = bin_probs >= threshold
+    attack_class = 1 + np.argmax(mc_probs[:, 1:], axis=1)
+    pred_class = np.where(is_attack, attack_class, 0)
+    return is_attack, pred_class
+
+
 def top_anomalies(
     x_num_log_row: np.ndarray,
     raw_flow: dict[str, Any],
