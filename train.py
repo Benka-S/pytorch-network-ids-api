@@ -306,7 +306,7 @@ def plot_results(
     ax.set_ylim(0, 1.0)
     ax.set_title("Multiclass Macro-F1 Comparison (KDDTest+)", fontweight="bold")
     ax.set_ylabel("Macro F1")
-    for bar, v in zip(bars, vals):
+    for bar, v in zip(bars, vals, strict=True):
         ax.text(
             bar.get_x() + bar.get_width() / 2,
             v + 0.02,

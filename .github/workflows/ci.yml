@@ -20,7 +20,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install -r requirements.txt pytest ruff
+          pip install -r requirements.txt pytest ruff==0.17.8
 
       - name: Lint with ruff
         run: ruff check features.py model.py train.py app.py wsgi.py tests/

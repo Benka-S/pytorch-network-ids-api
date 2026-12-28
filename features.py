@@ -137,7 +137,7 @@ def prepare_prep_cache(prep: dict[str, Any]) -> dict[str, Any]:
     """Attach fast lookup sets for categorical validation (in-memory only)."""
     prep["_known_cats"] = {
         col: set(map(str, cats))
-        for col, cats in zip(prep["cat_cols"], prep["encoder"].categories_)
+        for col, cats in zip(prep["cat_cols"], prep["encoder"].categories_, strict=True)
     }
     return prep
 
