@@ -1,260 +1,181 @@
-# PyTorch Network Intrusion Detector (v0.2) — 5-Class IDS + Flask REST API
+# PyTorch Network Intrusion Detector (v0.3.0)
 
-> **Net-IDS-AI**: a PyTorch neural network trained on **NSL-KDD** (a benchmark built from simulated 1998 DARPA traffic), exported with `torch.save` + `pickle`, and served by a **Flask REST API (`:8000`)**. It returns a binary alert plus an attack category: `normal`, `dos`, `probe`, `r2l`, or `u2r`.
+A dual-head PyTorch residual MLP trained on **NSL-KDD** (simulated 1998 DARPA traffic) and served over HTTP by a Flask + Gunicorn REST API. It flags attacks (`is_attack`), predicts one of 5 traffic classes (`normal`, `dos`, `probe`, `r2l`, `u2r`), reports calibrated attack probability, checks whether a flow looks out-of-distribution (`is_ood`), and lists the numeric features furthest from normal training traffic.
 
 ![Python](https://img.shields.io/badge/Python-3.12%2B-blue?style=flat-square&logo=python&logoColor=white)
-![PyTorch](https://img.shields.io/badge/PyTorch-MLP%203--Layer-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)
-![Flask](https://img.shields.io/badge/API-Flask%20REST%20(:8000)-0D9488?style=flat-square&logo=flask&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-DualHead%20ResMLP-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)
+![API](https://img.shields.io/badge/API-Flask%20%2B%20Gunicorn-0D9488?style=flat-square&logo=flask&logoColor=white)
 ![Dataset](https://img.shields.io/badge/Dataset-NSL--KDD-D97706?style=flat-square)
-![AUC](https://img.shields.io/badge/Test%20ROC--AUC-0.9099-E11D48?style=flat-square)
+![PR--AUC](https://img.shields.io/badge/Test%20PR--AUC-0.9358-E11D48?style=flat-square)
 
 <p align="center">
-  <img src="assets/cover_zine.jpg" alt="Net-IDS-AI Cover" width="500" />
+  <img src="assets/cover_v03.jpg" alt="Dual-head network intrusion detector cover" width="840" />
 </p>
 
----
+## What this is (and isn't)
 
-## Table of Contents
-1. [What This Is (and Isn't)](#what-this-is-and-isnt)
-2. [3-Tier System Architecture](#3-tier-system-architecture)
-3. [Tech Stack](#tech-stack)
-4. [Under the Hood](#under-the-hood)
-5. [Evaluation on KDDTest+](#evaluation-on-kddtest)
-6. [What Live Traffic Would Need](#what-live-traffic-would-need)
-7. [Run It Locally](#run-it-locally)
-8. [Roadmap](#roadmap)
-9. [Repository Structure](#repository-structure)
+- **NSL-KDD is a 1998 benchmark.** It comes from simulated DARPA traffic. Good for reproducible comparisons, bad as a direct estimate of accuracy on a modern network.
+- **Input is 41 pre-aggregated connection fields** (38 numeric, 3 categorical), not raw packets. A real deployment still needs a flow-aggregation step before calling `/predict`.
+- **v0.1** was a binary classifier with a fixed `0.5` cutoff. **v0.2** added 5-class output, a validation-set cutoff, and strict input checks. **v0.3.0** splits the network into a binary head and a 5-class head, adds temperature scaling, an `IsolationForest` out-of-distribution flag, batch scoring, tighter domain validation, optional API-key auth, Docker, and CI.
 
----
-
-## What This Is (and Isn't)
-
-- **NSL-KDD is a 1998 benchmark, not live traffic.** It comes from simulated DARPA network traffic recorded in 1998. It is useful for comparing models, but a score here does not measure performance on a real network.
-- **The API expects 41 pre-aggregated NSL-KDD fields per connection** (38 numeric + `protocol_type`, `service`, `flag`), not raw packets. Fields such as `serror_rate`, `count`, and `dst_host_same_srv_rate` are computed over a connection window; see [What Live Traffic Would Need](#what-live-traffic-would-need).
-- **v0.1** was a binary (`Normal` / `Attack`) classifier with a fixed `0.5` decision rule. **v0.2** predicts 5 classes (`normal`, `dos`, `probe`, `r2l`, `u2r`), uses a decision threshold chosen on a validation split, and rejects malformed input instead of filling in defaults.
-
----
-
-## 3-Tier System Architecture
-
-Only the **Flask AI API** is implemented today. The React frontend and Node.js gateway are **planned** for v0.3 (dashed lines below).
-
-```mermaid
-flowchart LR
-    UI["React Frontend (planned, :5173)"] -.->|"HTTP / JSON"| GW["Node.js / Express Gateway (planned, :3000)"]
-    GW -.->|"POST /predict"| API["Python / Flask AI API (:8000)"]
-    API --> PREP["preprocessor.pkl\n(StandardScaler + OneHotEncoder + threshold)"]
-    PREP --> MODEL["ids_model.pt\n(PyTorch 3-Layer MLP, 5 outputs)"]
-    MODEL -->|"JSON Verdict + Attack Type"| API
-```
-
----
-
-## Tech Stack
-
-| Domain | Technologies & Concepts | Role in Project |
-| :--- | :--- | :--- |
-| **Deep Learning / ML** | `PyTorch`, `nn.Sequential`, `MLP`, `BatchNorm1d`, `ReLU`, `Dropout`, `Adam`, `CrossEntropyLoss` (class weights), `Softmax` | 5-class network intrusion classification (`122 → 128 → 64 → 5`) |
-| **Data & Preprocessing** | `pandas`, `NumPy`, `scikit-learn`, `StandardScaler`, `OneHotEncoder`, `np.log1p`, `train_test_split`, `roc_curve` | Train / validation / test split with scaler and encoder fitted on training data only |
-| **Cybersecurity / IDS** | `Network Intrusion Detection (IDS)`, `NSL-KDD` (simulated 1998 traffic), `DoS`, `Probe`, `R2L`, `U2R`, `ROC-AUC`, `Precision / Recall` | Evaluation on `125,973` train / `22,544` test flows, including seen vs unseen attack names |
-| **Model Serving & API** | `Flask REST API`, `pickle`, `torch.save`, `JSON`, `GET /health`, `POST /predict`, `requests` | Decoupled inference microservice with strict input validation (`HTTP 400`) |
-
----
-
-## Under the Hood
-
-### 1. Split, Preprocessing & Training (`train.py`, `model.py`)
-- **Dataset:** [NSL-KDD](https://www.unb.ca/cic/datasets/nsl.html) — `KDDTrain+` (`125,973` flows) is split **85% train / 15% validation** with stratification by attack class. `KDDTest+` (`22,544` flows) is used only for final evaluation.
-- **No data leakage:** `StandardScaler` and `OneHotEncoder` are fitted **strictly on the training split**, then saved in `models/preprocessor.pkl` along with column lists, class names, and the decision threshold.
-- **Byte scaling:** `src_bytes` and `dst_bytes` use `np.log1p`.
-- **Class imbalance:** labels are grouped into `normal`, `dos`, `probe`, `r2l`, `u2r`, and `CrossEntropyLoss` uses `sqrt(N / count)` class weights so rare `r2l` / `u2r` samples are not ignored.
-- **Decision threshold:** chosen on the **validation split** as the lowest score keeping the false alarm rate at or below **1%**. It is never tuned on `KDDTest+`.
+## Architecture
 
 <p align="center">
-  <img src="assets/snippet_01_zine.png" alt="PyTorch Model and Class Weights" width="840" />
+  <img src="assets/architecture_v03.jpg" alt="v0.3.0 API pipeline" width="840" />
 </p>
 
-### 2. Serving Predictions Over HTTP (`app.py`)
-`app.py` loads the exported files once at startup and exposes `GET /health` and `POST /predict` on port **`8000`** (localhost only).
-
-- Requires **all 41 NSL-KDD fields** (38 numeric + 3 categorical); missing fields, unknown fields, non-numeric, negative, or too-large numeric values, and unseen categorical values return **`HTTP 400`** with an `error` message. No silent median/mode defaults.
-- The `MEDIUM` risk band from v0.1 is **removed** — v0.2 returns a threshold-based binary decision plus the predicted attack category and attack probability, so there is no ambiguous "Normal + MEDIUM" state.
-
-<p align="center">
-  <img src="assets/snippet_02_zine.png" alt="Flask REST API Input Validation" width="840" />
-</p>
-
-Example JSON response from `POST /predict`:
-```json
-{
-  "is_attack": true,
-  "attack_type": "dos",
-  "attack_probability": 0.9998
-}
-```
-
----
+1. Incoming JSON flow (or batch of up to 500 flows) hits Flask (`app.py`, served by Gunicorn via `wsgi.py`).
+2. `features.py` checks all 41 fields, enforces `[0, 1]` on the 15 rate columns, `{0, 1}` on the 5 binary flag columns, finite values in `[0, 1e12]`, and known categorical values (unless `?allow_unknown_cat=true` is passed).
+3. `DualHeadIDSModel` (`model.py`) runs a shared residual trunk with two separate heads: a binary attack logit (temperature-scaled on validation) and a 5-class head (weighted `CrossEntropyLoss`).
+4. `IsolationForest` flags flows that fall outside the training distribution (`is_ood`, `ood_score`), and z-scores against normal training traffic return up to 5 `top_anomalies`.
 
 ## Evaluation on KDDTest+
 
 <p align="center">
-  <img src="assets/results_zine.png" alt="NSL-KDD v0.2 Evaluation Results" width="880" />
+  <img src="assets/results.png" alt="v0.3.0 evaluation results on KDDTest+" width="880" />
 </p>
 
-Binary decision (`attack_probability >= threshold`, threshold `0.5152` tuned on validation):
+Binary detection at the validation-tuned threshold (`0.0471`, chosen to keep validation FPR at or below `1%`, temperature `0.9242`):
 
-| Metric | Score | What It Means |
-| :--- | :---: | :--- |
-| **Accuracy** | `80.75%` | Share of all `22,544` test flows classified correctly |
-| **Precision** | `92.17%` | Of the flows flagged as attacks, share that really are attacks |
-| **Recall** | `72.33%` | Share of attack flows caught |
-| **F1-Score** | `81.05%` | Harmonic mean of precision and recall |
-| **ROC-AUC** | `0.9099` | Separation between normal and attack scores |
-| **False alarm rate** | `8.11%` | `788` of `9,711` normal flows flagged (`788` / `9,711` = `8.11%`) |
-
-Confusion matrix: `TN = 8,923`, `FP = 788`, `FN = 3,551`, `TP = 9,282`.
-
-> **Reading the numbers honestly:** the 1% false alarm target applies to the **validation split** only, chosen from `KDDTrain+`. On the harder `KDDTest+` split the false alarm rate is `8.11%` (`788` of `9,711` normal flows flagged), which would be high for a live IDS.
-
-### v0.1 vs v0.2 as an attack/normal detector
-
-| | v0.1 | v0.2 |
+| Metric | v0.2 | v0.3.0 |
 | :--- | :---: | :---: |
-| Recall | 70.10% | 72.33% |
-| False alarms (of 9,711 normal flows) | 740 (7.62%) | 788 (8.11%) |
-| ROC-AUC | 0.9329 | 0.9099 |
+| Accuracy | 80.75% | 80.54% |
+| Precision | 92.17% | **94.99%** |
+| Recall | 72.33% | 69.47% |
+| F1-score | 81.05% | 80.25% |
+| ROC-AUC | 0.9099 | 0.9097 |
+| PR-AUC | — | **0.9358** |
+| False alarm rate | 8.11% (788/9,711) | **4.84% (470/9,711)** |
 
-**As a binary detector, v0.2 is not clearly better than v0.1:** recall improved slightly, false alarms increased by 48, and **ROC-AUC dropped** from 0.9329 to 0.9099. The real gain is that v0.2 names the attack type (`normal`, `dos`, `probe`, `r2l`, `u2r`) and beats the Random Forest baseline on macro F1 (0.67 vs 0.51). `r2l` recall (24%) remains a known limit for a later version.
+False alarms dropped by 318 normal flows (from `8.11%` down to `4.84%`), and precision rose to `94.99%`. Recall fell slightly (`72.33%` to `69.47%`) because the validation threshold is stricter.
 
-### Multiclass report (argmax over 5 classes)
+### Multiclass comparison (KDDTest+, 22,544 flows)
 
-```
+| Model | Accuracy | Macro F1 | Weighted F1 | `r2l` Recall |
+| :--- | :---: | :---: | :---: | :---: |
+| DualHeadIDSModel (v0.3.0) | 78% | **0.62** | 0.75 | 9% |
+| HistGradientBoosting | **80%** | 0.58 | **0.78** | **25%** |
+| Random Forest (200 trees) | 75% | 0.51 | 0.71 | 4% |
+
+Per-class report for `DualHeadIDSModel` (argmax over 5 classes):
+
+```text
               precision    recall  f1-score   support
 
-      normal       0.72      0.92      0.80      9711
-         dos       0.96      0.85      0.90      7460
-       probe       0.69      0.78      0.73      2421
-         r2l       0.97      0.24      0.39      2885
-         u2r       0.60      0.46      0.52        67
+      normal       0.69      0.96      0.80      9711
+         dos       0.96      0.84      0.90      7460
+       probe       0.78      0.73      0.75      2421
+         r2l       0.93      0.09      0.17      2885
+         u2r       0.72      0.39      0.50        67
 
-    accuracy                           0.79     22544
-   macro avg       0.79      0.65      0.67     22544
-weighted avg       0.83      0.79      0.77     22544
+    accuracy                           0.78     22544
+   macro avg       0.82      0.60      0.62     22544
+weighted avg       0.82      0.78      0.75     22544
 ```
 
-### Random Forest baseline (200 trees, same features and split)
+`r2l` remains weak (only `995` training flows in `KDDTrain+`, and several test attack names like `snmpgetattack` and `snmpguess` never appear in training). `HistGradientBoosting` beats the MLP on `r2l` recall (`25%` vs `9%`), which makes a tree+MLP ensemble a reasonable next experiment.
 
+## API endpoints
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Model metadata, version, threshold, temperature, and headline test metrics |
+| `GET` | `/health/live` | Liveness check (`{"status": "alive"}`) |
+| `GET` | `/health/ready` | Readiness check with SHA-256 checksums of loaded artifacts |
+| `GET` | `/metrics` | Full evaluation report, baselines, validation threshold curve, and checksums |
+| `POST` | `/predict` | Score one 41-field flow JSON object |
+| `POST` | `/predict/batch` | Score `{"flows": [...]}` (1 to 500 flows in one forward pass) |
+
+Optional query parameters on `/predict` and `/predict/batch`:
+- `?threshold=0.3` overrides the decision threshold (must be in `(0, 1)`).
+- `?allow_unknown_cat=true` encodes unseen categorical values as all-zeros and lists them under `warnings` instead of returning `400`.
+
+Optional environment variables:
+- `API_KEY` — when set, `/predict` and `/predict/batch` require a matching `X-API-Key` header (constant-time check).
+- `MODELS_DIR` — path to model artifacts (defaults to `models`).
+- `LOG_LEVEL` — structured JSON log level (defaults to `INFO`).
+
+Every response echoes `X-Request-ID` (using the incoming header when present, or generating a new UUID).
+
+Example `/predict` response:
+
+```json
+{
+  "is_attack": true,
+  "attack_type": "dos",
+  "attack_probability": 0.9997,
+  "class_probabilities": {
+    "normal": 0.0002,
+    "dos": 0.9986,
+    "probe": 0.0008,
+    "r2l": 0.0002,
+    "u2r": 0.0002
+  },
+  "is_ood": false,
+  "ood_score": 0.0412,
+  "top_anomalies": [
+    {"feature": "serror_rate", "value": 1.0, "z_score": 4.21, "direction": "high"}
+  ],
+  "warnings": [],
+  "threshold": 0.0471,
+  "model_version": "0.3.0"
+}
 ```
-              precision    recall  f1-score   support
 
-      normal       0.65      0.97      0.78      9711
-         dos       0.96      0.79      0.87      7460
-       probe       0.86      0.61      0.72      2421
-         r2l       0.98      0.04      0.08      2885
-         u2r       0.75      0.04      0.08        67
+## Pretrained model release
 
-    accuracy                           0.75     22544
-   macro avg       0.84      0.49      0.51     22544
-weighted avg       0.82      0.75      0.71     22544
-```
-
-### Recall per attack type (binary decision, seen vs unseen)
-
-| Attack | Seen in KDDTrain+? | Test flows | Recall |
-| :--- | :--- | ---: | ---: |
-| apache2 | UNSEEN | 737 | 79.0% |
-| back | seen | 359 | 100.0% |
-| buffer_overflow | seen | 20 | 90.0% |
-| ftp_write | seen | 3 | 67.0% |
-| guess_passwd | seen | 1231 | 35.0% |
-| httptunnel | UNSEEN | 133 | 13.0% |
-| imap | seen | 1 | 0.0% |
-| ipsweep | seen | 141 | 99.0% |
-| land | seen | 7 | 100.0% |
-| loadmodule | seen | 2 | 100.0% |
-| mailbomb | UNSEEN | 293 | 0.0% |
-| mscan | UNSEEN | 996 | 64.0% |
-| multihop | seen | 18 | 22.0% |
-| named | UNSEEN | 17 | 12.0% |
-| neptune | seen | 4657 | 100.0% |
-| nmap | seen | 73 | 100.0% |
-| perl | seen | 2 | 50.0% |
-| phf | seen | 2 | 50.0% |
-| pod | seen | 41 | 95.0% |
-| portsweep | seen | 157 | 100.0% |
-| processtable | UNSEEN | 685 | 21.0% |
-| ps | UNSEEN | 15 | 40.0% |
-| rootkit | seen | 13 | 31.0% |
-| saint | UNSEEN | 319 | 98.0% |
-| satan | seen | 735 | 100.0% |
-| sendmail | UNSEEN | 14 | 36.0% |
-| smurf | seen | 665 | 100.0% |
-| snmpgetattack | UNSEEN | 178 | 0.0% |
-| snmpguess | UNSEEN | 331 | 1.0% |
-| sqlattack | UNSEEN | 2 | 100.0% |
-| teardrop | seen | 12 | 100.0% |
-| udpstorm | UNSEEN | 2 | 100.0% |
-| warezmaster | seen | 944 | 27.0% |
-| worm | UNSEEN | 2 | 0.0% |
-| xlock | UNSEEN | 9 | 11.0% |
-| xsnoop | UNSEEN | 4 | 0.0% |
-| xterm | UNSEEN | 13 | 62.0% |
-
-`r2l` and `u2r` remain weak: they have very few training examples (`52` `u2r` and `995` `r2l` flows in `KDDTrain+`), and several test attack names never occur in training. Class weights help the model notice them but cannot create signal that isn't in the data.
-
----
-
-## What Live Traffic Would Need
-
-The API takes a **41-field NSL-KDD connection record** (38 numeric + 3 categorical), including window/aggregate features (`count`, `srv_count`, `serror_rate`, `dst_host_serror_rate`, ...). Raw packets or a single NetFlow record do not contain those columns. Before this API could score real traffic, you need a **feature-extraction pipeline** that:
-
-1. Aggregates connections into windows and computes the time/count/rate features NSL-KDD expects;
-2. Maps services and flags into the encoder's known categories (or explicitly handles unknown ones);
-3. Re-checks the false alarm rate and threshold on data from the target network — 1998 simulated traffic does not reflect current protocols or attack patterns.
-
----
-
-## Run It Locally
+The exported artifacts for `v0.3.0` are attached to the GitHub Release (**`ids_model.pt`**, **`preprocessor.joblib`**, **`metrics.json`**, and **`SHA256SUMS.txt`**). Verify them locally after downloading:
 
 ```bash
-# 1. Clone the repo & download NSL-KDD data
+sha256sum -c SHA256SUMS.txt
+```
+
+## Run it locally
+
+```bash
 git clone https://github.com/Benka-S/pytorch-network-ids-api.git
 cd pytorch-network-ids-api
+
+python3 -m venv .venv && source .venv/bin/activate
+pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+pip install -r requirements.txt
+
+# Run tests using the bundled fixture (no dataset download required)
+python -m unittest discover -s tests -v
+
+# Start the API with Gunicorn
+gunicorn -w 2 -b 127.0.0.1:8000 wsgi:app
+```
+
+To retrain from scratch:
+
+```bash
 mkdir -p data
 curl -sL "https://raw.githubusercontent.com/defcom17/NSL_KDD/master/KDDTrain%2B.txt" -o data/KDDTrain+.txt
 curl -sL "https://raw.githubusercontent.com/defcom17/NSL_KDD/master/KDDTest%2B.txt" -o data/KDDTest+.txt
-
-# 2. Setup Python venv & train (rebuilds models/ + assets/results.png)
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
 python train.py
-
-# 3. Start the Flask AI API (:8000) & run end-to-end checks in another terminal
-python app.py
-python test_api.py
 ```
 
-`test_api.py` asserts response structure on real `KDDTest+` rows and checks that bad requests (`{}`, `"src_bytes": "abc"`, unknown fields, negative numbers, unknown categories) return `HTTP 400`.
+Or run in Docker:
 
----
+```bash
+docker build -t net-ids-api:0.3.0 .
+docker run --rm -p 8000:8000 net-ids-api:0.3.0
+```
 
-## Roadmap
-- [x] **v0.1** — Binary `Normal` / `Attack` MLP, `pickle` + `.pt` export, Flask `/predict` API, `KDDTest+` evaluation
-- [x] **v0.2** — 5-class output, validation-split threshold, strict input validation, class weights, Random Forest baseline, per-attack and seen/unseen recall, pinned dependencies, API assertions
-- [ ] **v0.3 (planned)** — Live connection-window feature extraction, plus a **Node.js/Express** gateway (`:3000`) and **React** dashboard (`:5173`) in front of Flask
-
----
-
-## Repository Structure
+## Repository layout
 
 ```text
 pytorch-network-ids-api/
-├── model.py              # 3-layer PyTorch MLP (IDSModel, 5 outputs)
-├── train.py              # Split, preprocessing, training, validation threshold,
-│                         # evaluation (incl. Random Forest & per-attack recall) & export
-├── app.py                # Flask REST API (:8000) — GET /health, POST /predict
-├── test_api.py           # End-to-end API assertions on KDDTest+ flows & 400 checks
-├── requirements.txt      # Pinned dependency versions
-├── models/               # Exported ids_model.pt, preprocessor.pkl, metrics.json
-└── assets/               # Cover, English results chart & code cards
+├── features.py           # Shared schema, validation, log1p transform, z-score anomalies
+├── model.py              # DualHeadIDSModel (residual trunk + binary & 5-class heads)
+├── train.py              # Reproducible training, calibration, IsolationForest OOD, baselines
+├── app.py                # Flask factory API (/health*, /metrics, /predict, /predict/batch)
+├── wsgi.py               # Gunicorn entry point
+├── Dockerfile            # Non-root Python 3.12-slim container image
+├── pyproject.toml        # ruff and pytest configuration
+├── .github/workflows/    # GitHub Actions CI (ruff + pytest)
+├── tests/                # Unit/API tests and sample KDDTest+ JSON fixture
+├── models/               # ids_model.pt, preprocessor.joblib, metrics.json, SHA256SUMS.txt
+└── assets/               # v0.3 cover, architecture card, and evaluation chart
 ```

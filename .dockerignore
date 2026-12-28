@@ -1,0 +1,10 @@
+.venv/
+.git/
+__pycache__/
+*.pyc
+data/
+assets/
+tests/
+linkedin_v02/
+make_*.py
+README.md
